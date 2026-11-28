@@ -4,6 +4,7 @@ from statistics import median
 from scipy.spatial.distance import cdist
 
 from .density import medoid
+from .rules import VALIDATED
 
 RETRY = "异常复跑"
 NORMAL = "同工况试带"
@@ -44,7 +45,12 @@ def assign_tracks(runs, scaled, labels, clusters):
     return sorted(output, key=lambda row: (row["cluster"] == NOISE, row["cluster"], row["sample_id"]))
 
 
-def consolidation(rows):
+def consolidation(rows, blind):
+    """按盲验证据生成每支喷嘴的归并建议。
+
+    建议动作只来自 ``blind``：盲验通过才“可按工况归并”，其余复跑原因
+    一律“单独复跑”，未经验证的建议不会流入交接单。
+    """
     nozzle_tracks = defaultdict(list)
     representatives = []
     for row in rows:
@@ -52,13 +58,32 @@ def consolidation(rows):
         if row["decision"] == REFERENCE:
             representatives.append(row)
 
+    evidence = {item["nozzle"]: item for item in blind["nozzles"]}
     recommendations = []
     for nozzle, tracks in sorted(nozzle_tracks.items()):
-        clusters = sorted({track["cluster"] for track in tracks if track["cluster"] != NOISE})
-        noise = [track["sample_id"] for track in tracks if track["cluster"] == NOISE]
-        eligible = len(tracks) >= 3 and not noise and len(clusters) == 1
+        item = evidence[nozzle]
+        passed = item["verdict"] == VALIDATED
         recommendations.append({
-            "nozzle": nozzle, "trials": len(tracks), "clusters": clusters, "noise_samples": noise,
-            "action": "可按工况归并" if eligible else "单独复跑",
+            "nozzle": nozzle,
+            "trials": len(tracks),
+            "clusters": sorted({
+                track["cluster"] for track in tracks if track["cluster"] != NOISE
+            }),
+            "noise_samples": [track["sample_id"] for track in tracks if track["cluster"] == NOISE],
+            "action": "可按工况归并" if passed else "单独复跑",
+            "verdict": item["verdict"],
+            "reason": item["reason"],
+            "reason_label": item["reason_label"],
+            "blind_condition": item["condition"],
+            "blind_reference": item["blind_reference"],
+            "nearest_condition": item["nearest_condition"],
+            "margin": item["margin"],
+            "rules_version": blind["rules_version"],
         })
-    return {"representatives": representatives, "recommendations": recommendations}
+    return {
+        "rules_version": blind["rules_version"],
+        "holdout": blind["holdout"],
+        "blind_verification": blind,
+        "representatives": representatives,
+        "recommendations": recommendations,
+    }

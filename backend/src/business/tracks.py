@@ -1,12 +1,28 @@
 import numpy as np
 
-FEATURES = ("line_mm", "skip_pct", "offset_mm", "mass_g")
-MAX_RECORDS = 1600
+from .rules import FEATURES, MAX_ROWS, MIN_ROWS
 
 
-def prepare(rows):
-    if not 30 <= len(rows) <= MAX_RECORDS:
-        raise ValueError(f"请提供 30 至 {MAX_RECORDS} 条同条件试带。")
+def scale_rows(matrix):
+    """按四分位距稳健缩放，返回缩放矩阵、中位数、IQR 与实际启用的特征列。"""
+    median = np.median(matrix, axis=0)
+    q1, q3 = np.percentile(matrix, [25, 75], axis=0)
+    iqr = q3 - q1
+    active = iqr > 1.0e-9
+    if not active.any():
+        raise ValueError("所有轨迹指标的四分位距均为零，无法稳定提取工况。")
+    scaled = (matrix[:, active] - median[active]) / iqr[active]
+    return scaled, median, iqr, active
+
+
+def apply_scaling(matrix, median, iqr, active):
+    """用已拟合的缩放口径变换新试带（如留验折中的喷嘴）。"""
+    return (matrix[:, active] - median[active]) / iqr[active]
+
+
+def prepare_full(rows):
+    if not MIN_ROWS <= len(rows) <= MAX_ROWS:
+        raise ValueError(f"请提供 {MIN_ROWS} 至 {MAX_ROWS} 条同条件试带。")
     runs = sorted(rows, key=lambda row: row["sample_id"])
     conditions = {(row["table_speed"], row["mesh"]) for row in runs}
     if len(conditions) != 1:
@@ -15,11 +31,6 @@ def prepare(rows):
     if not float(mesh).is_integer():
         raise ValueError("落砂目数应为整数。")
     matrix = np.asarray([[row[key] for key in FEATURES] for row in runs], dtype=float)
-    median = np.median(matrix, axis=0)
-    q1, q3 = np.percentile(matrix, [25, 75], axis=0)
-    iqr = q3 - q1
-    active = iqr > 1.0e-9
-    if not active.any():
-        raise ValueError("所有轨迹指标的四分位距均为零，无法稳定提取工况。")
-    scaled = (matrix[:, active] - median[active]) / iqr[active]
-    return runs, scaled, {"table_speed": speed, "mesh": int(mesh)}, [key for key, use in zip(FEATURES, active) if use]
+    scaled, median, iqr, active = scale_rows(matrix)
+    features = [key for key, use in zip(FEATURES, active) if use]
+    return runs, scaled, {"table_speed": speed, "mesh": int(mesh)}, features, median, iqr, active

@@ -52,8 +52,26 @@ def coerce(value, field, line):
     return 0.0 if number == 0 else number
 
 
+def _canonical(value):
+    """规范化取值，使同一份数据无论来自 JSON 还是 CSV 往返都得到同一校验和。
+
+    数字统一按浮点参与摘要（CSV 解析后数字列为 float，避免 14 与 14.0
+    生成不同哈希）；其余类型原样保留。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _canonical(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    return value
+
+
 def digest(rows):
-    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    payload = json.dumps(_canonical(rows), ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from sqlalchemy import and_, or_, select, update
 
-from src.business.algorithm import analyze
+from src.business.pipeline import resume_analyze
 from src.business.profile import PROFILE
 from src.config.settings import ARTIFACTS, Session
 from src.constants.workflow import Stage
@@ -67,7 +67,23 @@ def execute(job):
     result = None
     error = None
     try:
-        result = verify_result(analyze(rows, parameter))
+        with Session() as db:
+            run = db.get(Run, run_id)
+            checkpoint = run.checkpoint
+        snapshots = []
+
+        def persist(snapshot):
+            snapshots.append(snapshot)
+            with Session.begin() as db:
+                db.execute(
+                    update(Run)
+                    .where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value)
+                    .values(checkpoint=snapshot)
+                )
+
+        result, final_checkpoint = resume_analyze(rows, parameter, checkpoint=checkpoint, persist=persist)
+        verify_result(result)
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
         artifact = f"{run_id}-{lease}.csv"
         path = ARTIFACTS / artifact
         temporary = path.with_suffix(".tmp")
@@ -82,9 +98,18 @@ def execute(job):
         result = None
     stage = Stage.FAILED.value if error else Stage.SUCCEEDED.value
     with Session.begin() as db:
-        change = db.execute(update(Run).where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value).values(
-            status=stage, result=result, artifact=artifact if not error else None, error=error, finished_at=utcnow(),
-        ))
+        values = {
+            "status": stage,
+            "result": result,
+            "artifact": artifact if not error else None,
+            "error": error,
+            "finished_at": utcnow(),
+        }
+        if not error:
+            values["checkpoint"] = final_checkpoint
+        change = db.execute(
+            update(Run).where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value).values(**values)
+        )
         if change.rowcount:
             record(db, "worker", f"run_{stage}", run_id)
     if artifact and (error or not change.rowcount):

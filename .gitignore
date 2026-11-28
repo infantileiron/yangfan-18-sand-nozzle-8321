@@ -29,3 +29,7 @@ target/
 *.o
 *.obj
 .DS_Store
+
+# 本地测试产物
+.artifacts/
+.pytest_cache/

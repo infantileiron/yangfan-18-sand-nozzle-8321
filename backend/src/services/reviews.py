@@ -2,8 +2,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from src.business.gate import GateError, gate_review
 from src.config.settings import Session
-from src.constants.workflow import Decision, Stage
+from src.constants.workflow import Stage
 from src.models.review import Review
 from src.schemas.resources import review_view
 from src.services import runs
@@ -30,9 +31,14 @@ def sign(run_id, body, reviewer):
         samples = list(dict.fromkeys(body.samples))
         if set(samples) - valid:
             raise HTTPException(422, "签审样本不属于这次计算。")
-        if body.decision == Decision.APPROVE and not samples:
-            raise HTTPException(422, "签发至少需要勾选一条结果。")
-        review = Review(run_id=run_id, decision=body.decision.value, samples=samples, note=body.note, reviewer=reviewer)
+        try:
+            version = gate_review(run.result, body.decision.value, samples)
+        except GateError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        review = Review(
+            run_id=run_id, decision=body.decision.value, samples=samples, note=body.note,
+            rules_version=version, reviewer=reviewer,
+        )
         db.add(review)
         record(db, reviewer, f"review_{body.decision.value}", run_id)
         try:
